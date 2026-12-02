@@ -272,7 +272,7 @@ await step('跳板机：经过已登记的机器连目标（SSH 配置里 ProxyJ
   assert.equal(saved.ok, true, saved.error)
   assert.equal(saved.probe?.ok, true, `经跳板机体检没过：${saved.probe?.hint}`)
   const res = await runRemote({ alias: 'e2e-via', body: 'echo "src=${SSH_CONNECTION%% *}"', env })
-  assert.equal(res.status, STATUS.ok, `${res.status} ${res.hint} ${res.stdout}`)
+  assert.equal(res.status, STATUS.done, `${res.status} ${res.hint} ${res.stdout}`)
   assert.match(res.stdout, /src=127\.0\.0\.1/, '目标看到的来源是跳板机自己')
   const check = await api('host/route-check', { alias: 'e2e-via' })
   assert.equal(check.ok, true, check.error)
@@ -286,7 +286,7 @@ await step('跳板机：添加时经过跳板机、用密码放公钥（askpass 
   assert.equal(res.ok, true, res.error)
   assert.equal(res.connected, true, `${res.reason} ${res.hint}`)
   const rm = await api('host/remove', { alias: ALIAS })
-  assert.match(rm.error ?? '', /经过/, '被经过的机器不能删')
+  assert.match(rm.error ?? '', /经过|through/, `被经过的机器不能删：${JSON.stringify(rm)}`)
 })
 
 await step('代理：经 SOCKS5 代理连（ProxyCommand 调插件的启动脚本，Windows 上是 .cmd）', async () => {
@@ -322,7 +322,7 @@ await step('代理：经 SOCKS5 代理连（ProxyCommand 调插件的启动脚�
     const { sshCloseMaster } = await import('../lib/ssh.js')
     await sshCloseMaster(ALIAS).catch(() => {})
     const res = await runRemote({ alias: ALIAS, body: 'echo via-proxy-ok', env, freshConnection: true })
-    assert.equal(res.status, STATUS.ok, `${res.status} ${res.hint} ${res.stdout}`)
+    assert.equal(res.status, STATUS.done, `${res.status} ${res.hint} ${res.stdout}`)
     assert.match(res.stdout, /via-proxy-ok/)
     assert.ok(seen.length > 0, '没经过代理')
     const t = await api('proxy/test', { url, target: `${HOST}:${PORT}` })
@@ -331,6 +331,13 @@ await step('代理：经 SOCKS5 代理连（ProxyCommand 调插件的启动脚�
   } finally {
     await api('settings/save', { settings: { proxy: { url: '' } } })
     socks.close()
+  }
+})
+
+await step('跳板机：先删掉经过它的机器，跳板机才能删（这里只删登记，留着 e2e 给后面的卸载）', async () => {
+  for (const alias of ['e2e-via-pw', 'e2e-via']) {
+    const rm = await api('host/remove', { alias, removeSshBlock: true })
+    assert.equal(rm.ok, true, `${alias}：${rm.error}`)
   }
 })
 

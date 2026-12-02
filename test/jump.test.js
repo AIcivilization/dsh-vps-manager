@@ -495,3 +495,22 @@ test('界面：链条一行（坏的那段标红）、有序的跳板机列表�
   assert.match(lockOn, /10\.0\.0\.5:22/)
   assert.match(lockOn, /我已经解锁了/)
 })
+
+test('卸载撤销钥匙：先做经过跳板机的机器、跳板机最后；锁定了的跳板机跳过并说明', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-vps-jump-'))
+  const env = { HOME: home, DSH_HOME: join(home, '.dsh') }
+  await writeHosts({ hosts: { b1: {}, hk: { via: ['b2'] }, b2: { via: ['b1'] }, us: {}, lk: { jumpOnly: true, lock: { targets: ['10.0.0.9:22'], at: 'x' } } } }, env)
+  await mkdir(join(home, '.ssh'), { recursive: true })
+  await writeFile(join(home, '.ssh', 'dsh_vps_ed25519.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq2E0fJ8x0vU7cS3eVYxDGWiJQmTr0aKy8kq4qKqk5h dsh-vps-manager@t\n')
+  const order = []
+  const runner = (alias, payload) => {
+    order.push(alias)
+    const nonce = /__DSH_BEGIN_([0-9a-f]+)__/.exec(payload)?.[1]
+    return Promise.resolve({ stdout: `__DSH_BEGIN_${nonce}__\nrevoked\n__DSH_RC_${nonce}__=0\n`, stderr: '', exitCode: 0, durationMs: 1 })
+  }
+  const { runUninstall } = await import('../lib/uninstall.js')
+  const res = await runUninstall({ env, runner, choices: { revokeKey: true } })
+  assert.ok(order.indexOf('hk') < order.indexOf('b2') && order.indexOf('b2') < order.indexOf('b1'), order.join(' '))
+  assert.ok(!order.includes('lk'), '锁定了的跳板机连不进去，不去碰')
+  assert.match(res.steps.find((s) => /lk/.test(s.text)).text, /已锁定/)
+})
