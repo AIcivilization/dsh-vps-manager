@@ -65,6 +65,7 @@ You enter the password once when adding a machine; from then on everything uses 
 | Recipe library | 29 repeatable recipes (7 install · 6 configure · 16 query); anything the AI gets working can be saved as a recipe in one sentence |
 | Settings page | Add a machine with one form (enter the password once, the key is put in place for you, the password is not stored), import from `~/.ssh/config`, baseline configuration, terminal settings, uninstall |
 | Three platforms, both kinds of DSH | Windows, macOS, Linux; DSH Desktop and `dsh web`. Terminal connections pass DSH's sign-in check, a same-origin check and the plugin token, and open only on the local computer by default |
+| Jump hosts and proxy | Go through jump hosts in order (SSH jumping: they never see the content or your key), check which hop is broken and whether each is post-quantum encrypted; a SOCKS5 / HTTP proxy for when direct connections fail; optionally lock the key on a jump host to forwarding only |
 | Several computers, one server | Each computer has its own key; changes queue on the server and say which computer is making them; trash, backups and task records are shared; uninstalling revokes only that computer's key |
 | English / 中文 | The interface follows the language set in DSH and switches instantly, without a reload; server messages, `/vps-` command output and recipe names follow too |
 | Light install | No native modules (no node-pty to compile); the only runtime dependencies are `ws` and `yaml` |
@@ -185,6 +186,18 @@ DSH on Windows, a Mac and Linux can each have the plugin installed and manage th
 - Task records, backups taken before editing files, and the Files page **trash are shared** on the server: something moved to the trash from the Mac can be restored from Windows
 - Two computers editing the same file: the one that saves second is told the file has changed, instead of silently overwriting it
 - Uninstalling on one computer revokes only that computer's key; while other computers still use the server, the shared folder on it is kept
+
+### Jump hosts and proxy
+
+When a server can only be reached through another machine (a private network, a company bastion), or this computer cannot reach it directly (for example RackNerd over mobile data):
+
+- **Jump hosts**: on the machine's settings page, under "How to reach it", add jump hosts in order from your registered machines (this computer → jump host 1 → jump host 2 → this server), and move or remove them. One jump host can serve many machines; change its address and every machine behind it follows. Add the jump host as a machine first; when adding a new machine you can also expand "Through jump hosts / a proxy" and pick them there
+- **How it connects**: SSH jumping only (OpenSSH's ProxyJump). This computer does its own encrypted handshake with every machine, so jump hosts only relay encrypted data and never see the content or your key; ssh-agent forwarding is always off (root on a jump host could borrow it). Every hop checks its host fingerprint and uses its own key and timeouts
+- **Check each hop**: tries "this computer → (proxy) → jump hosts → this server" one hop at a time, marks the broken hop in red and says why (the jump host refuses forwarding, wrong key, timeout…); each hop also shows the negotiated key exchange and whether it is **post-quantum** (used automatically when both ends run OpenSSH 9.0+, mlkem768x25519 by default since 10.0)
+- **Proxy**: ssh ignores the "system proxy". Under Settings → VPS Manager → "Connection proxy", enter your local proxy app's port (`socks5h://127.0.0.1:7890`; `socks5://` and `http://` work too), or "Read from system settings", then "Test". It is only used for the first hop out of this computer, and the proxy only sees encrypted data; each direct machine can "follow global / use / not use" it. A proxy user name and password are stored separately on this computer, never in the SSH configuration or logs. Not needed if your proxy app uses TUN (virtual network card) mode
+- **Jump host only**: once ticked, it is not shown among the numbered squares in conversations
+- **Lock (optional)**: for a jump-host-only machine, the plugin key's line on it can be changed to "may only forward to the machines behind it and cannot run any command" (`restrict,port-forwarding,permitopen=…`). If it is broken into or the key leaks, the key still cannot open a shell. The cost: the plugin can no longer manage that machine itself, and unlocking needs you to log in some other way and run the one-line command the settings page gives you. An automatic restore is set on the server first: if the plugin cannot connect within 2 minutes after locking, it is restored
+- Your own `ssh alias` in a terminal also goes through the jump hosts and proxy (the configuration lives in `~/.ssh/config.d/dsh-vps.conf`)
 
 ---
 
@@ -477,7 +490,8 @@ Your own recipes are treated as untrusted: their risk level is the stricter of w
 - **Update** (top right, next to the version number): when a new version is released on GitHub, the button turns into **Update to vX.Y.Z** with a note linking to what's new. Clicking it hands the install to DSH's own plugin manager (the same one DSH's Plugins page uses: it runs pnpm under a lock and restores your profile if anything fails). Quit DSH completely and reopen it to run the new version. If npm hasn't caught up with GitHub yet, the button waits; if the install fails, the reason and the `dsh plugin add` command to run yourself are shown. The check is cached for 6 hours; the button checks again on demand
 - **Machine list**: number (matching the squares in the conversation header), address, privilege, group, note; one-click connectivity test
 - **Add machine**, and **Import from ~/.ssh/config**
-- **Per-machine settings**: alias, address, port, user, jump host, public key placement, host fingerprint, confirmation level, removal
+- **Per-machine settings**: alias, address, port, user, [jump hosts and proxy](#jump-hosts-and-proxy) (chain, per-hop check, jump host only, lock), public key placement, host fingerprint, confirmation level, removal
+- **Connection proxy**: the global SOCKS5 / HTTP proxy address, which machines use it, a user name and password (stored separately), read from system settings, test
 - **Basics**: fill in the state you want (timezone, swap size, BBR, automatic security updates, fail2ban, common CLI tools). On save, only the items that differ from the current state are run, each as a remote task with progress shown
 - **Global settings**: default confirmation level, safety-net duration, and whether changes may be made from the settings page when DSH's web server is open to the local network
 - **Interface**: colour scheme (follow system / dark / light), font size, how long to keep the terminal after a disconnect, and whether the [terminal](#terminal-in-the-conversation) may be opened from other devices (off by default)
@@ -532,6 +546,8 @@ The settings page's backend passes the same browser check as DSH's own API (Host
 | `$DSH_HOME/vps-manager/traffic.json` | Each machine's monthly allowance, reset day, counting method and expiry date |
 | `$DSH_HOME/vps-manager/history/` | Points recorded each time a machine's status is viewed (CPU, memory, root disk, network), kept 8 days |
 | `$DSH_HOME/vps-manager/ip/` | The last IP location lookup of each machine |
+| `$DSH_HOME/vps-manager/proxy.json` | The proxy user name and password (only if entered; readable only by you) |
+| `$DSH_HOME/vps-manager/bin/` | The proxy launcher (called by ProxyCommand in the SSH configuration; rewritten every time the plugin starts) |
 | `$DSH_HOME/vps-manager/recipes/` | Your own recipes |
 | `$DSH_HOME/vps-manager/audit/` | Audit log: one JSON line per run (source, machine, action, level, result), one file per month, kept for 6 months |
 | `~/.ssh/config.d/dsh-vps.conf` | SSH connection settings maintained by the plugin |
@@ -569,6 +585,7 @@ Errors the plugin runs into itself (registration failures, backend errors, inter
 | `lib/terminal-server.js` · `lib/vendor/xterm/` | The in-conversation terminal (server side) and the bundled xterm.js |
 | `lib/terminal.js` | The `/vps-sh` mini terminal: remembered directory, interactive-command rewriting, masking |
 | `lib/reach.js` | Connection checks (the colour of the header squares) |
+| `lib/jump.js` · `lib/proxy-connect.js` | Jump host chains (expansion, loop checks, per-hop check, locking) and the proxy (SSH's ProxyCommand: connect through a SOCKS5 / HTTP proxy) |
 | `lib/health.js` · `lib/verified-dsh.json` | Self-diagnostics: registration results, DSH version verification, local error log, feedback link |
 | `scripts/compat-smoke.mjs` · `scripts/install-dsh.sh` · `.github/workflows/dsh-compat.yml` | Compatibility check: install the plugin, boot a real DSH web app and check each part, against DSH's three release channels every 6 hours. If a fresh DSH release is still missing packages on npm, the install is retried every 10 minutes, up to 4 times, so it doesn't raise a false alarm |
 | `lib/client.js` | Interface: header switch, terminal panel (terminal, files, status), notices below the input box, settings page |

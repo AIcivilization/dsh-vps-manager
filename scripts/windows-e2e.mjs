@@ -265,6 +265,75 @@ await step('终端：伪终端、命令回显、调整窗口大小、退出', as
   return `tty ${filter.tty}${err.trim() ? `；ssh 的 stderr：${err.trim()}` : ''}`
 })
 
+// —— 跳板机与代理（jump.js、proxy-connect.js）——
+// 测试机只有一台 sshd：让它既当跳板机、又当目标（经过 e2e 再连「它自己看到的 127.0.0.1:端口」）
+await step('跳板机：经过已登记的机器连目标（SSH 配置里 ProxyJump 引用别名），逐段检测带出密钥交换', async () => {
+  const saved = await api('host/save', { alias: 'e2e-via', hostname: '127.0.0.1', port: PORT, user: USER, managed: true, via: [ALIAS] })
+  assert.equal(saved.ok, true, saved.error)
+  assert.equal(saved.probe?.ok, true, `经跳板机体检没过：${saved.probe?.hint}`)
+  const res = await runRemote({ alias: 'e2e-via', body: 'echo "src=${SSH_CONNECTION%% *}"', env })
+  assert.equal(res.status, STATUS.ok, `${res.status} ${res.hint} ${res.stdout}`)
+  assert.match(res.stdout, /src=127\.0\.0\.1/, '目标看到的来源是跳板机自己')
+  const check = await api('host/route-check', { alias: 'e2e-via' })
+  assert.equal(check.ok, true, check.error)
+  assert.deepEqual(check.route, [ALIAS, 'e2e-via'])
+  assert.ok(check.hops.every((x) => x.ok), JSON.stringify(check.hops))
+  return check.hops.map((x) => `${x.alias} ${x.kex}${x.pq ? '（抗量子）' : ''}`).join(' → ')
+})
+
+await step('跳板机：添加时经过跳板机、用密码放公钥（askpass 只回答目标的提示）', async () => {
+  const res = await api('onboarding/connect', { hostname: '127.0.0.1', port: PORT, user: USER, password: PASSWORD, alias: 'e2e-via-pw', via: [ALIAS] })
+  assert.equal(res.ok, true, res.error)
+  assert.equal(res.connected, true, `${res.reason} ${res.hint}`)
+  const rm = await api('host/remove', { alias: ALIAS })
+  assert.match(rm.error ?? '', /经过/, '被经过的机器不能删')
+})
+
+await step('代理：经 SOCKS5 代理连（ProxyCommand 调插件的启动脚本，Windows 上是 .cmd）', async () => {
+  const { createServer, connect } = await import('node:net')
+  const seen = []
+  const socks = createServer((c) => {
+    let buf = Buffer.alloc(0)
+    let stage = 0
+    c.on('data', function onData(d) {
+      buf = Buffer.concat([buf, d])
+      if (stage === 0 && buf.length >= 2 + buf[1]) { c.write(Buffer.from([5, 0])); buf = buf.subarray(2 + buf[1]); stage = 1 }
+      if (stage === 1 && buf.length >= 5) {
+        const alen = buf[3] === 1 ? 4 : 1 + buf[4]
+        if (buf.length < 4 + alen + 2) return
+        const host = buf[3] === 1 ? [...buf.subarray(4, 8)].join('.') : buf.subarray(5, 5 + buf[4]).toString()
+        const port = buf.readUInt16BE(4 + alen)
+        seen.push(`${host}:${port}`)
+        const rest = buf.subarray(4 + alen + 2)
+        stage = 2
+        c.off('data', onData)
+        const up = connect(port, host, () => { c.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])); if (rest.length) up.write(rest); c.pipe(up); up.pipe(c) })
+        up.on('error', () => c.destroy())
+      }
+    })
+  })
+  await new Promise((r) => socks.listen(0, '127.0.0.1', r))
+  try {
+    const { writeLauncher } = await import('../lib/jump.js')
+    await writeLauncher({ env })
+    const url = `socks5h://127.0.0.1:${socks.address().port}`
+    const saved = await api('settings/save', { settings: { proxy: { url, scope: 'all' } } })
+    assert.equal(saved.ok, true, saved.error)
+    const { sshCloseMaster } = await import('../lib/ssh.js')
+    await sshCloseMaster(ALIAS).catch(() => {})
+    const res = await runRemote({ alias: ALIAS, body: 'echo via-proxy-ok', env, freshConnection: true })
+    assert.equal(res.status, STATUS.ok, `${res.status} ${res.hint} ${res.stdout}`)
+    assert.match(res.stdout, /via-proxy-ok/)
+    assert.ok(seen.length > 0, '没经过代理')
+    const t = await api('proxy/test', { url, target: `${HOST}:${PORT}` })
+    assert.equal(t.ok, true, t.hint)
+    return `经过代理的连接：${seen.join(' ')}`
+  } finally {
+    await api('settings/save', { settings: { proxy: { url: '' } } })
+    socks.close()
+  }
+})
+
 await step('卸载：撤销本机钥匙后，用钥匙就登不上了', async () => {
   const res = await runUninstall({ env, choices: { revokeKey: true } })
   assert.equal(res.ok, true, JSON.stringify(res.steps))
