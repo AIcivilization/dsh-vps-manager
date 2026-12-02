@@ -224,3 +224,11 @@ test('写进 ssh 配置的字段不能带换行：跳板机、钥匙路径里藏
   const text = await readFile(paths(env).sshDropin, 'utf8')
   assert.equal(text.split('\n').filter((l) => /ProxyCommand/.test(l) && !l.trim().startsWith('#')).length, 0, '备注里的换行变成空格，只留在注释里')
 })
+
+test('原子写：同一毫秒里写同一个文件很多次也不报错（临时文件名曾只用时间，会撞名）', async () => {
+  const { atomicWrite } = await import('../lib/config.js')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-vps-aw-'))
+  const file = join(dir, 'state.json')
+  await Promise.all(Array.from({ length: 50 }, (_, i) => atomicWrite(file, `{"n":${i}}\n`)))
+  assert.match(await readFile(file, 'utf8'), /^\{"n":\d+\}\n$/)
+})
