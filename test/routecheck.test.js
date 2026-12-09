@@ -9,7 +9,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { withLang } from '../lib/i18n.js'
 import { writeHosts } from '../lib/config.js'
-import { AI_BLOCKED, SITES, collectVpsIps, judgeRoute, runRouteCheck } from '../lib/routecheck.js'
+import { AI_BLOCKED, MAX_MINE, SITES, collectVpsIps, judgeRoute, parseSiteEntry, readRouteSites, runRouteCheck, writeRouteSites } from '../lib/routecheck.js'
 import { registerRoutes } from '../lib/routes.js'
 
 const HOME = '111.0.0.7' // 家里宽带
@@ -164,4 +164,94 @@ test('界面：「分流检查」排在状态页最上面，前 7 天标「新�
   const ask = withLang('zh', () => ui.askRoute(view))
   assert.match(ask, /ChatGPT 200 ms · 其他节点·香港/)
   assert.doesNotMatch(ask, /\d+\.\d+\.\d+\.\d+/, '不带 IP')
+
+  // 我加的、你的服务器
+  const rec = await run()
+  const mine = ['example.com', '1.2.3.4:8080'].map(parseSiteEntry)
+  const v2 = withLang('zh', () => judgeRoute({ ...rec, mine: [{ input: 'example.com', ok: true, ms: 90 }, { input: '1.2.3.4:8080', ok: true, ms: 50 }], servers: [{ alias: 'la', ok: true, ms: 35, loss: 0 }, { alias: 'deep', jumped: true }] }, { current: 'la', mine }))
+  Object.assign(ui.routeStore.of('all'), { view: v2, mine: mine.map((e) => e.input) })
+  const html2 = withLang('zh', () => renderToStaticMarkup(React.createElement(ui.StatusView, { entry: { sessionId: 's1', alias: 'la', statusState: { view: sv, loading: false, error: '' } }, c: ui.termChrome('light'), maximized: true, visible: false })))
+  assert.match(html2, />我加的</)
+  assert.match(html2, /data-vps-site="mine:example.com"[^>]*>.*?aria-label="去掉 example.com"/, '我加的可以去掉')
+  assert.match(html2, />你的服务器</)
+  assert.match(html2, /data-vps-site="server:la"[^>]*title="la（这台） · 35 ms"/)
+  assert.match(html2, /经跳板机，不直连/)
+  assert.match(html2, /\+ 加网站或 IP/)
+  Object.assign(ui.routeStore.of('all'), { adding: true })
+  const html3 = withLang('zh', () => renderToStaticMarkup(React.createElement(ui.StatusView, { entry: { sessionId: 's1', alias: 'la', statusState: { view: sv, loading: false, error: '' } }, c: ui.termChrome('light'), maximized: true, visible: false })))
+  assert.match(html3, /data-vps-route-add=""/)
+  assert.match(html3, />加上并测</)
+  const ask2 = withLang('zh', () => ui.askRoute(v2))
+  assert.match(ask2, /我加的：example\.com 90 ms，IP 1 50 ms/)
+  assert.match(ask2, /你的服务器（直连 ping）：la（这台） 35 ms，deep 经跳板机，不直连/)
+  assert.doesNotMatch(ask2, /\d+\.\d+\.\d+\.\d+/, '我加的 IP 也不发')
+})
+
+test('我加的网站：认得域名、IP（可带端口）、IPv6、http(s) 网址；别的协议、带账号密码、乱填的都不收', () => {
+  assert.deepEqual(parseSiteEntry('example.com'), { input: 'example.com', url: 'https://example.com/', httpUrl: 'http://example.com/', label: 'example.com', ip: false })
+  assert.deepEqual(parseSiteEntry(' 1.2.3.4:8080 '), { input: '1.2.3.4:8080', url: 'https://1.2.3.4:8080/', httpUrl: 'http://1.2.3.4:8080/', label: '1.2.3.4:8080', ip: true })
+  assert.equal(parseSiteEntry('[2001:db8::1]:443').ip, true)
+  assert.equal(parseSiteEntry('[2001:db8::1]').label, '[2001:db8::1]')
+  const u = parseSiteEntry('https://shop.example.com/a?b=1')
+  assert.deepEqual([u.url, u.label, u.httpUrl], ['https://shop.example.com/a?b=1', 'shop.example.com/a?b=1', undefined], '写了 https:// 就不退回 http')
+  for (const bad of ['', 'file:///etc/passwd', 'ftp://x.com', 'gopher://x.com', 'http://user:pw@x.com', 'a@b.com', 'exa mple.com', '-x.com', 'x..com', 'a'.repeat(201), 'http://', '--proxy=x']) {
+    assert.equal(parseSiteEntry(bad), null, bad)
+  }
+})
+
+test('我加的网站、你的服务器：网站走平时上网的路、只许 http(s)、IP 不验证书、https 不通再试 http；服务器直连 ping，经跳板机的不测', async () => {
+  const calls = []
+  const exec = async (cmd, args) => {
+    calls.push([cmd, ...args])
+    if (cmd === 'ping') {
+      const ip = args.at(-1)
+      if (ip === '45.1.2.3') return { stdout: '4 packets transmitted, 4 packets received, 0.0% packet loss\nround-trip min/avg/max/stddev = 30.1/35.2/40.3/3.3 ms\n' }
+      if (ip === '9.9.9.9') return { stdout: '10 packets transmitted, 7 packets received, 30.0% packet loss\nround-trip min/avg/max/stddev = 180/190/200/5 ms\n' }
+      return { stdout: '4 packets transmitted, 0 packets received, 100.0% packet loss\n' }
+    }
+    const url = args.at(-1)
+    if (url === 'https://example.com/') return { stdout: [0, 1, 2].map((i) => `\n__DSH__ 200 ${i ? 0.09 : 0.4} ${i ? 0 : 1}\n`).join('') }
+    if (url === 'http://1.2.3.4:8080/') return { stdout: [0, 1, 2].map((i) => `\n__DSH__ 404 ${i ? 0.05 : 0.2} ${i ? 0 : 1}\n`).join('') }
+    return { stdout: '' }
+  }
+  const mine = ['example.com', '1.2.3.4:8080', 'down.example.net'].map(parseSiteEntry)
+  const servers = [{ alias: 'la', host: VPS }, { alias: 'hk', host: 'hk.example.com' }, { alias: 'deep', host: '10.0.0.5', jumped: true }, { alias: 'quiet', host: '7.7.7.7' }]
+  const rec = await runRouteCheck({ mine, servers, net: { tun: false, iface: null, proxy: 'http://127.0.0.1:7890' }, exec, dnsLookup: async () => ({ address: '9.9.9.9' }) })
+  const ex = calls.find((c) => c.includes('https://example.com/'))
+  assert.ok(ex.includes('--proto') && ex.includes('=http,https') && ex.includes('-x') && !ex.includes('-k'), '域名：验证书，走代理')
+  assert.ok(calls.find((c) => c.includes('https://1.2.3.4:8080/')).includes('-k'), 'IP：不验证书')
+  assert.ok(calls.some((c) => c.includes('http://1.2.3.4:8080/')), 'https 不通再试 http')
+  assert.deepEqual(rec.mine.map((r) => [r.input, r.ok, r.ms]), [['example.com', true, 90], ['1.2.3.4:8080', true, 50], ['down.example.net', false, null]])
+  assert.ok(!calls.some((c) => c[0] === 'ping' && c.includes('10.0.0.5')), '经跳板机的不 ping')
+  assert.ok(!calls.some((c) => c[0] === 'ssh'), '不登录服务器')
+  assert.deepEqual(rec.servers, [
+    { alias: 'la', ok: true, ms: 35, loss: 0 },
+    { alias: 'hk', ok: true, ms: 190, loss: 30 },
+    { alias: 'deep', jumped: true },
+    { alias: 'quiet', ok: false, ms: null, loss: 100 },
+  ])
+
+  const normal = (await run()).sites
+  const v = withLang('zh', () => judgeRoute({ ...rec, sites: normal, cn: null }, { current: 'la', mine: [...mine, parseSiteEntry('new.example.org')] }))
+  const g = Object.fromEntries(v.groups.map((x) => [x.id, x]))
+  assert.deepEqual(g.mine.sites.map((s) => [s.name, s.level, s.text ?? `${s.ms}`]), [['example.com', 'ok', '90'], ['1.2.3.4:8080', 'ok', '50'], ['down.example.net', 'warn', 'null'], ['new.example.org', 'na', '没测']])
+  assert.deepEqual(g.servers.sites.map((s) => [s.name, s.text]), [['la（这台）', '35 ms'], ['hk', '190 ms · 丢 30%'], ['deep', '经跳板机，不直连'], ['quiet', '不回 ping']])
+  assert.ok(v.items.some((i) => i.level === 'warn' && /打不开：.*down\.example\.net/.test(i.text)))
+  assert.ok(v.items.some((i) => i.level === 'info' && /到服务器丢包：hk 30%/.test(i.text)), '丢包只提示')
+  assert.ok(!v.items.some((i) => /quiet/.test(i.text)), '不回 ping 不算问题（ICMP 常被挡）')
+  const one = withLang('zh', () => judgeRoute({ ...rec, sites: normal, cn: null, servers: [{ alias: 'hk', ok: true, ms: 190, loss: 10 }] }, { current: 'la' }))
+  assert.equal(one.groups.at(-1).sites[0].text, '190 ms · 丢 10%', '丢得少只标在标签上')
+  assert.ok(!one.items.some((i) => /丢包/.test(i.text)), '10 个丢 1 个不提醒')
+  assert.equal(v.total, SITES.length + 3, '没测的不算进总数；服务器不算')
+})
+
+test('我加的网站：存本机，最多几个；有一行认不出就不存；接口在局域网上默认不许改', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-vps-route-sites-'))
+  const env = { HOME: home, DSH_HOME: join(home, '.dsh') }
+  assert.deepEqual(await readRouteSites(env), [])
+  await writeRouteSites(['example.com', 'https://example.com/', '1.2.3.4'], env)
+  assert.deepEqual((await readRouteSites(env)).map((e) => e.input), ['example.com', '1.2.3.4'], '同一个地址只留一个')
+  await assert.rejects(writeRouteSites(['ok.com', 'file:///etc/passwd'], env), /认不出|Not recognized/)
+  assert.equal((await readRouteSites(env)).length, 2, '出错不动原来的')
+  await assert.rejects(writeRouteSites(Array.from({ length: MAX_MINE + 1 }, (_, i) => `s${i}.com`), env), /最多|At most/)
 })
