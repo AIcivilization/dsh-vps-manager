@@ -57,6 +57,7 @@ You enter the password once when adding a machine; from then on everything uses 
 | VPS mode | One click in the conversation header and that conversation operates the server; each conversation has its own binding, so one window can work on the server while another keeps working on local code |
 | Real connection state | Header squares: grey not selected · yellow connecting · green connected · red unreachable, with the reason and a retry button |
 | Terminal in the conversation | A real terminal (xterm.js over `ssh -tt`) where menu scripts, `top` and `vim` work; red / yellow / green buttons to end, minimize and maximize, or expand it into DSH's right sidebar; nothing lost when you minimize or switch conversations, and it reconnects after a drop |
+| Routing check | At the top of the status page: which way ChatGPT, Claude, YouTube, GitHub and other popular sites go from this computer (direct / which VPS / another exit) and how fast; whether sites in China wrongly go through the proxy and whether AI leaves through an unsupported region, in one sentence |
 | Status in the conversation | One page for how the server is doing: rule-judged "needs attention" items first (failed services, full disks, expiring certificates, pending security updates), then ring meters, disks, services, containers, ports, firewall and more; click **Interpret** for a few sentences from DSH's default model. Expand it into DSH's right sidebar to keep it open beside the chat, refreshing every minute while visible, and pick any of your machines to look at |
 | Files in the conversation | A file browser for the server: drag in to upload, right-click to download, double-click to edit, deletes go to a trash you can restore from; backups before overwriting or editing; right-click "let the AI look at this file" |
 | AI on the server | 5 tools with risk-tiered confirmation: read-only runs automatically, changes ask you, dangerous commands ask again; levels can be set per machine, group or globally |
@@ -286,6 +287,15 @@ While the Status tab is showing, the button with a divided square, left of the p
 - **While visible it checks once a minute**; collapsed, behind another tab or with the window minimised, it does not. When it comes back into view, it checks right away if the last look is over a minute old. An unreachable machine is tried once a minute, not in a loop
 - The bottom panel and the sidebar share one copy of each machine's status, so looking at the same machine in both does not check twice
 - Needs a DSH with the right sidebar (0.2 and later); on older versions the button simply does not appear
+
+### Routing check
+
+The card at the very top of the status page: **which way each popular site goes from this computer**. It runs once when you open the status page; "Check again" runs it again:
+
+- A dozen sites in four groups: China (Baidu, Bilibili), AI (ChatGPT, Claude, Gemini, Grok), popular abroad (Google, YouTube, X, Netflix), developer (GitHub, npm, Docker Hub). Each shows its latency (one round trip on an open connection) and **where it goes out**: direct, which registered VPS (marked "this one" when it is the machine you are looking at), or another exit and its country
+- How the exit is known: ChatGPT, Claude, Grok, X and npm say which IP and country they see you coming from, matched against your registered VPSes; for China, a Chinese IP echo service is asked (mobile networks may change exit IPs per connection, so it judges by "in mainland China or not")
+- One-line verdict: "Routing looks right: China direct; AI goes out via la · United States". Problems come with what to do: sites in China going through the proxy (slower; banks and payments may block you; set China to direct), **AI going out through Hong Kong or another unsupported region** (refusals or repeated checks), which sites fail, AI exits spread over several places (one account used from changing regions can trigger risk checks), and which are slow
+- It goes the way this computer normally goes online: as usual in TUN mode, or through the system proxy (read from the registry on Windows), so the proxy app applies its own rules. Requests are made from this computer only, a few dozen KB each time; the servers are not touched and no tokens are used. The result is kept on this computer and is the same on every machine's status page; "+AI" sends a summary without any IP
 
 ### Network check-up
 
@@ -546,6 +556,7 @@ The settings page's backend passes the same browser check as DSH's own API (Host
 | `$DSH_HOME/vps-manager/traffic.json` | Each machine's monthly allowance, reset day, counting method and expiry date |
 | `$DSH_HOME/vps-manager/history/` | Points recorded each time a machine's status is viewed (CPU, memory, root disk, network), kept 8 days |
 | `$DSH_HOME/vps-manager/ip/` | The last IP location lookup of each machine |
+| `$DSH_HOME/vps-manager/route.json` | The last routing check (one per computer) |
 | `$DSH_HOME/vps-manager/proxy.json` | The proxy user name and password (only if entered; readable only by you) |
 | `$DSH_HOME/vps-manager/bin/` | The proxy launcher (called by ProxyCommand in the SSH configuration; rewritten every time the plugin starts) |
 | `$DSH_HOME/vps-manager/recipes/` | Your own recipes |
@@ -595,6 +606,7 @@ Errors the plugin runs into itself (registration failures, backend errors, inter
 | `lib/traffic.js` | Traffic & renewal: reads vnstat on the server, adds up the current cycle from the reset day, local settings, installing vnstat |
 | `lib/trend.js` | Last 24 hours: reads sar on the server, local points, merged graphs, installing sysstat |
 | `lib/iplookup.js` | The IP location card: this computer's two exits, the VPS's IPs and how it sees you, looking up any IP |
+| `lib/routecheck.js` | The Routing check card: visits popular sites from this computer, measures latency, reads the exit and matches it to your VPSes |
 | `lib/speedtest.js` | The Speed and Compare servers cards: proxy and direct speeds measured on this computer, the temporary speed-test service on the VPS, candidate comparison |
 | `lib/update.js` | The settings page's Update button: latest release on GitHub and npm, install through DSH's plugin manager |
 | `lib/routes.js` | Settings page backend |

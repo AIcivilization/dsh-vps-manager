@@ -253,6 +253,7 @@
         <div class="card"><span class="tag">vps-mode</span><h4>VPS 模式</h4><p>对话头部点一下，这个对话就绑定这台服务器；一个窗口操作服务器，另一个窗口照常写本机代码。</p></div>
         <div class="card"><span class="tag">status</span><h4>真实的连接状态</h4><p>头部方块 灰 没选 · 黄 连接中 · 绿 已连上 · 红 连不上；连不上直接说原因，带「重试」。</p></div>
         <div class="card"><span class="tag">terminal</span><h4>对话里的终端</h4><p>真终端（xterm.js + <code>ssh -tt</code>），<code>top</code>、<code>vim</code>、<code>docker exec -it</code> 都能用；最小化、切对话不丢内容，断线自动接回。</p></div>
+        <div class="card"><span class="tag">routing</span><h4>分流检查</h4><p>这台电脑上 ChatGPT、Claude、YouTube、GitHub 等常用网站各走哪条路、多快：国内是不是直连、AI 是不是从你的 VPS 出去、有没有从不受支持的地区出去。</p></div>
         <div class="card"><span class="tag">jump</span><h4>跳板机与代理</h4><p>按顺序经过几台跳板机（SSH 跳转，跳板机看不到内容、拿不到钥匙），逐段检测、显示是否抗量子加密；直连不通时走 SOCKS5 / HTTP 代理。</p></div>
         <div class="card"><span class="tag">files</span><h4>对话里的文件管理</h4><p>服务器上的「访达」：拖进来上传、右键下载、双击编辑、删除进回收站可还原；覆盖前自动备份。</p></div>
         <div class="card"><span class="tag">ai-tools</span><h4>让 AI 操作服务器</h4><p>5 个工具，按风险分级确认：只读自动、改动问你、高危再问。档位可按机器、分组、全局设置。</p></div>
