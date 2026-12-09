@@ -9,7 +9,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { withLang } from '../lib/i18n.js'
 import { writeHosts } from '../lib/config.js'
-import { AI_BLOCKED, MAX_MINE, SITES, collectVpsIps, judgeRoute, parseSiteEntry, readRouteSites, runRouteCheck, writeRouteSites } from '../lib/routecheck.js'
+import { AI_BLOCKED, MAX_MINE, SITES, collectVpsIps, judgeRoute, parseSiteEntry, readHiddenSites, readRouteSites, runRouteCheck, saveRouteSites, writeRouteSites } from '../lib/routecheck.js'
 import { registerRoutes } from '../lib/routes.js'
 
 const HOME = '111.0.0.7' // 家里宽带
@@ -172,15 +172,20 @@ test('界面：「分流检查」排在状态页最上面，前 7 天标「新�
   Object.assign(ui.routeStore.of('all'), { view: v2, mine: mine.map((e) => e.input) })
   const html2 = withLang('zh', () => renderToStaticMarkup(React.createElement(ui.StatusView, { entry: { sessionId: 's1', alias: 'la', statusState: { view: sv, loading: false, error: '' } }, c: ui.termChrome('light'), maximized: true, visible: false })))
   assert.match(html2, />我加的</)
-  assert.match(html2, /data-vps-site="mine:example.com"[^>]*>.*?aria-label="去掉 example.com"/, '我加的可以去掉')
+  assert.doesNotMatch(html2, /aria-label="删掉 /, '平时不显示 ×')
   assert.match(html2, />你的服务器</)
   assert.match(html2, /data-vps-site="server:la"[^>]*title="la（这台） · 35 ms"/)
   assert.match(html2, /经跳板机，不直连/)
-  assert.match(html2, /\+ 加网站或 IP/)
-  Object.assign(ui.routeStore.of('all'), { adding: true })
+  assert.match(html2, />增删网站</)
+  Object.assign(ui.routeStore.of('all'), { editing: true, hidden: ['netflix'] })
   const html3 = withLang('zh', () => renderToStaticMarkup(React.createElement(ui.StatusView, { entry: { sessionId: 's1', alias: 'la', statusState: { view: sv, loading: false, error: '' } }, c: ui.termChrome('light'), maximized: true, visible: false })))
   assert.match(html3, /data-vps-route-add=""/)
   assert.match(html3, />加上并测</)
+  assert.match(html3, /data-vps-site="mine:example.com"[^>]*>.*?aria-label="删掉 example.com"/, '我加的可以删')
+  assert.match(html3, /data-vps-site="chatgpt"[^>]*>.*?aria-label="删掉 ChatGPT"/, '常用网站也可以删')
+  assert.doesNotMatch(html3, /aria-label="删掉 la/, '服务器不在这里删')
+  assert.match(html3, /删掉了 1 个常用网站.*?>恢复默认</)
+  assert.match(html3, />完成</)
   const ask2 = withLang('zh', () => ui.askRoute(v2))
   assert.match(ask2, /我加的：example\.com 90 ms，IP 1 50 ms/)
   assert.match(ask2, /你的服务器（直连 ping）：la（这台） 35 ms，deep 经跳板机，不直连/)
@@ -254,4 +259,36 @@ test('我加的网站：存本机，最多几个；有一行认不出就不存�
   await assert.rejects(writeRouteSites(['ok.com', 'file:///etc/passwd'], env), /认不出|Not recognized/)
   assert.equal((await readRouteSites(env)).length, 2, '出错不动原来的')
   await assert.rejects(writeRouteSites(Array.from({ length: MAX_MINE + 1 }, (_, i) => `s${i}.com`), env), /最多|At most/)
+})
+
+test('常用网站也能删：删掉的不测、不显示，一组删光整组不显示；恢复后没测的标「没测」；国内一组删光了也能判断断网', async () => {
+  const f = fakeCurl()
+  const rec = await runRouteCheck({ vpsIps: { [VPS]: 'la' }, net, exec: f.exec, hidden: ['netflix', 'baidu', 'bilibili'] })
+  assert.ok(!f.calls.some((a) => a.includes('https://www.netflix.com/favicon.ico')), '删掉的不测')
+  assert.ok(f.calls.some((a) => a.some((x) => String(x).includes('ipip.net'))), '国内出口照样看')
+  const v = withLang('zh', () => judgeRoute(rec, { current: 'la', hidden: ['netflix', 'baidu', 'bilibili'] }))
+  assert.ok(!v.groups.some((g) => g.id === 'cn'), '国内删光了整组不显示')
+  assert.ok(!v.groups.find((g) => g.id === 'web').sites.some((s) => s.id === 'netflix'))
+  assert.equal(v.headline.text, '分流正常：国内直连；AI 从 la（这台） · 美国 出去', '国内出口还是说')
+  assert.equal(v.total, SITES.length - 3)
+  const back = withLang('zh', () => judgeRoute(rec, { current: 'la' }))
+  const nf = back.groups.find((g) => g.id === 'web').sites.find((s) => s.id === 'netflix')
+  assert.deepEqual([nf.level, nf.text], ['na', '没测'], '恢复了还没测：不算打不开')
+  assert.ok(!back.items.some((i) => /打不开/.test(i.text)))
+  assert.equal(back.headline.level, 'ok')
+  const off = await runRouteCheck({ net, ...fakeCurl({ down: SITES.map((s) => s.id), cn: '' }), hidden: ['baidu', 'bilibili'] })
+  assert.match(withLang('zh', () => judgeRoute(off, { hidden: ['baidu', 'bilibili'] })).items[0].text, /国内网站都打不开/, '国内删光了：测了的全打不开也算断网')
+})
+
+test('网站列表存本机：加的、删的分开存，只给一样就保留另一样；不认识的 id 丢掉', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-vps-route-hidden-'))
+  const env = { HOME: home, DSH_HOME: join(home, '.dsh') }
+  await saveRouteSites({ entries: ['example.com'], hidden: ['netflix', 'nope', 'netflix'] }, env)
+  assert.deepEqual(await readHiddenSites(env), ['netflix'])
+  await saveRouteSites({ hidden: ['netflix', 'docker'] }, env)
+  assert.deepEqual((await readRouteSites(env)).map((e) => e.input), ['example.com'], '只改删的，加的不动')
+  await saveRouteSites({ entries: [] }, env)
+  assert.deepEqual(await readHiddenSites(env), ['netflix', 'docker'], '只改加的，删的不动')
+  await saveRouteSites({ hidden: [] }, env)
+  assert.deepEqual(await readHiddenSites(env), [])
 })
