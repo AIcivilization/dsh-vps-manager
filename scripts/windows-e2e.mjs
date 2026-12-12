@@ -2,7 +2,7 @@
 //
 // GitHub Actions 的 Windows 机器上跑：用 Windows 自带的 OpenSSH 客户端，连 WSL 里起的 Linux sshd
 // （密码登录，端口 2222）。和用户操作的顺序一样：
-//   填密码添加机器（放公钥 + 体检）→ 测连通 → 执行命令 → 远端任务 → 文件页（列目录、上传、
+//   填密码添加机器（放公钥 + 体检）→ 测连通 → 执行命令 → 远端任务（跑完、终止）→ 文件页（列目录、上传、
 //   下载、编辑、回收站）→ 终端（伪终端、调窗口大小）→ 密码填错 → 卸载时撤销钥匙
 //
 // 会改运行它的这台电脑的 ~/.ssh（加连接配置和插件钥匙），所以只在 CI 里跑：要设 CI=true。
@@ -40,6 +40,7 @@ const { registerRoutes } = await import('../lib/routes.js')
 const { bindSession, paths } = await import('../lib/config.js')
 const { checkReach } = await import('../lib/reach.js')
 const { STATUS, runRemote } = await import('../lib/engine.js')
+const { cancelTask, getTask } = await import('../lib/task.js')
 const { runUninstall } = await import('../lib/uninstall.js')
 const { scanFingerprint } = await import('../lib/onboarding.js')
 const { createMarkFilter, remoteScript, resizeScript, terminalSshArgs } = await import('../lib/terminal-server.js')
@@ -136,6 +137,49 @@ await step('远端任务（改动类操作走的路）', async () => {
   assert.equal(res.status, STATUS.done, `${res.status} ${res.hint}`)
   assert.match(res.stdout, /task-done/)
   return `任务 ${res.taskId}`
+})
+
+// issue #11：非 root + 免密 sudo 时用的是外部 /usr/bin/kill，procps-ng 4.0.4（Ubuntu 24.04）会把
+// 没加 `--` 的 `-12229` 当成 `-1`，以 root 向全系统广播。Linux 测试机给 tester 配了免密 sudo，
+// 这里再把 PID 拨到 1 开头，正好是出事的组合。真退化了，哨兵进程会死，整台测试机多半也会断线。
+await step('终止远端任务：只停这个任务，别的进程不受影响', async () => {
+  const prep = await runRemote({
+    alias: ALIAS,
+    body: [
+      'echo "sudo=[$SUDO]"',
+      'if [ "$SUDO" = "sudo -n" ]; then $SUDO sh -c "echo 120000 > /proc/sys/kernel/ns_last_pid"; $SUDO kill --version 2>&1 | head -n 1; fi',
+      'if has_cmd setsid; then setsid sleep 300 </dev/null >/dev/null 2>&1 & else nohup sleep 300 </dev/null >/dev/null 2>&1 & fi',
+      'echo "sentinel=$!"',
+    ].join('\n'),
+    env,
+  })
+  assert.equal(prep.status, STATUS.done, `${prep.hint} ${prep.stderr}`)
+  const sentinel = /sentinel=(\d+)/.exec(prep.stdout)?.[1]
+  assert.ok(sentinel, prep.stdout)
+
+  const started = await runRemote({ alias: ALIAS, body: 'sleep 300 & echo "child=$!"; wait', mode: 'task', waitSeconds: 2, env, meta: { source: 'e2e' } })
+  assert.equal(started.status, STATUS.detached, `${started.status} ${started.hint}`)
+  const { task, log } = await getTask({ alias: ALIAS, taskId: started.taskId, env })
+  assert.equal(task?.running, true, JSON.stringify(task))
+  const child = /child=(\d+)/.exec(log)?.[1]
+  assert.ok(child, log)
+  if (process.platform === 'linux') {
+    assert.match(prep.stdout, /sudo=\[sudo -n\]/, 'tester 应有免密 sudo，否则测不到外部 kill')
+    assert.match(String(task.pid), /^1\d+$/, '任务的 PID 应以 1 开头，否则测不到截断')
+  }
+
+  const res = await cancelTask({ alias: ALIAS, taskId: started.taskId, env })
+  assert.equal(res.outcome, 'stopped', `${res.outcome} ${res.hint} ${res.stderr}`)
+  const after = await runRemote({
+    alias: ALIAS,
+    body: `for p in ${task.pid} ${child} ${sentinel}; do if kill -0 "$p" 2>/dev/null; then echo "$p alive"; else echo "$p gone"; fi; done; kill ${sentinel}`,
+    env,
+  })
+  assert.equal(after.status, STATUS.done, `${after.status} ${after.hint}`)
+  assert.match(after.stdout, new RegExp(`^${task.pid} gone$`, 'm'))
+  assert.match(after.stdout, new RegExp(`^${child} gone$`, 'm'), '任务的子进程也要一起停掉')
+  assert.match(after.stdout, new RegExp(`^${sentinel} alive$`, 'm'), '不相干的进程被误杀了')
+  return `${prep.stdout.trim()}\n任务 PID ${task.pid}，子进程 ${child}`
 })
 
 await bindSession(SESSION, ALIAS, env)

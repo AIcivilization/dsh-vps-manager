@@ -1,5 +1,5 @@
 # 在真的 Windows 和 Linux 电脑上，把用户会走的路走一遍（scripts/windows-e2e.mjs）：
-#   填密码添加机器 → 测连通 → 执行命令 → 远端任务 → 文件页 → 终端 → 卸载时撤销钥匙
+#   填密码添加机器 → 测连通 → 执行命令 → 远端任务（含终止）→ 文件页 → 终端 → 卸载时撤销钥匙
 # Windows 机器用系统自带的 OpenSSH 客户端，连 WSL 里起的 Linux sshd；Linux 机器连本机 sshd。
 # macOS 由作者日常在用的机器实测。
 name: 跨平台实测
@@ -27,7 +27,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025, ubuntu-latest]
+        # ubuntu-24.04 自带 procps-ng 4.0.4，它的 kill 会截断负 PID（issue #11），单独留着
+        os: [windows-2022, windows-2025, ubuntu-24.04, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -79,6 +80,9 @@ jobs:
           sudo apt-get install -y -q openssh-server
           id tester >/dev/null 2>&1 || sudo useradd -m -s /bin/bash tester
           printf '%s\n' 'tester:E2e Pass%PATH%!"x&y|z^w' | sudo chpasswd
+          # 免密 sudo：云主机默认账号都是这样，终止任务时走的是外部 kill
+          echo 'tester ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/e2e-tester
+          sudo chmod 440 /etc/sudoers.d/e2e-tester
           sudo mkdir -p /run/sshd
           printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-e2e.conf
           sudo /usr/sbin/sshd -t
