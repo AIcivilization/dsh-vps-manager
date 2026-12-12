@@ -54,7 +54,7 @@ jobs:
           printf '%s\n' 'tester:E2e Pass%PATH%!"x&y|z^w' | chpasswd
           mkdir -p /run/sshd /etc/ssh/sshd_config.d
           ssh-keygen -A
-          printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM no\n' > /etc/ssh/sshd_config.d/e2e.conf
+          printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM no\n' > /etc/ssh/sshd_config.d/00-e2e.conf
           grep -q '^Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
           /usr/sbin/sshd -t
 
@@ -80,8 +80,11 @@ jobs:
           id tester >/dev/null 2>&1 || sudo useradd -m -s /bin/bash tester
           printf '%s\n' 'tester:E2e Pass%PATH%!"x&y|z^w' | sudo chpasswd
           sudo mkdir -p /run/sshd
-          printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/e2e.conf
+          printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-e2e.conf
           sudo /usr/sbin/sshd -t
+          # 同一项以先读到的为准：00- 保证排在系统自带的配置（如 50-cloud-init.conf）前面
+          ls /etc/ssh/sshd_config.d
+          sudo /usr/sbin/sshd -T | grep -i '^passwordauthentication yes'
           sudo /usr/sbin/sshd
 
       - name: ssh 客户端版本
