@@ -110,7 +110,7 @@ dsh plugin --profile desktop add dsh-vps-manager
 
 ## 运行要求
 
-- DeepSeek Harness 0.1.5-rc.2 及以上（到 0.2.x），DSH Desktop 和 `dsh web` 都可以
+- DeepSeek Harness 0.1.5-rc.2 及以上（到 0.3.x），DSH Desktop 和 `dsh web` 都可以
 - Windows、macOS、Linux 任一系统（见下面的[各平台](#各平台)）
 - Node.js >= 22.13
 - **日常一律用 SSH 钥匙登录。** 密码只在添加机器时用一次（把钥匙放上去）；不支持需要输密码的 `sudo`

@@ -110,7 +110,7 @@ You enter the password once when adding a machine; from then on everything uses 
 
 ## Requirements
 
-- DeepSeek Harness 0.1.5-rc.2 or later (up to 0.2.x), DSH Desktop or `dsh web`
+- DeepSeek Harness 0.1.5-rc.2 or later (up to 0.3.x), DSH Desktop or `dsh web`
 - Windows, macOS or Linux (see [Platforms](#platforms) below)
 - Node.js >= 22.13
 - **Everyday logins use an SSH key.** A password is used only once, when adding a machine, to put the key in place. `sudo` that asks for a password is not supported
