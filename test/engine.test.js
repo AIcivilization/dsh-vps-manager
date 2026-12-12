@@ -1,11 +1,11 @@
 // 用本机 `sh -s` 冒充远端 sshd：执行引擎的状态机可以完整验证，不需要真机。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { access, mkdtemp } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { STATUS, runRemote } from '../lib/engine.js'
-import { cancelTask, getTask, listTasks, parseTaskLines } from '../lib/task.js'
+import { cancelScript, cancelTask, getTask, listTasks, parseTaskLines } from '../lib/task.js'
 import { runProcess } from '../lib/spawn.js'
 import { appendAudit, readAudit } from '../lib/audit.js'
 
@@ -131,6 +131,44 @@ test('远端任务：等不及就转后台，能列出、能接回、能终止',
   const cancelled = await cancelTask({ alias: 'hk', taskId: started.taskId, runner, env })
   assert.ok(['stopped', 'killed', 'already_stopped'].includes(cancelled.outcome), cancelled.stdout)
   assert.match(cancelled.hint, /终止|结束/)
+})
+
+// issue #11：sudo 调到的是外部 kill；procps-ng 4.0.4 在没有 `--` 时把 `-12229` 截成 `-1`，以 root 广播。
+// 替身按它的规则解析：会被截断的写法只记一笔，绝不真的发信号。
+test('用 sudo 终止任务时，负 PID 不会被 procps-ng 4.0.4 截断成 -1', async () => {
+  const { home, env, runner } = await sandbox()
+  const log = join(home, 'kill.log')
+  const shim = join(home, 'fake-sudo.sh')
+  await writeFile(shim, `shift # kill
+echo "$*" >> "${log}"
+for a in "$@"; do
+  case "$a" in
+    --) break ;;
+    -[0-9]*) echo "TRUNCATED $a" >> "${log}"; exit 0 ;;
+  esac
+done
+exec /bin/kill "$@"
+`)
+  const started = await runRemote({ alias: 'hk', body: 'sleep 20', mode: 'task', waitSeconds: 1, runner, env })
+  assert.equal(started.status, STATUS.detached)
+  const { task } = await getTask({ alias: 'hk', taskId: started.taskId, runner, env })
+
+  const res = await runner('hk', `SUDO="sh ${shim}"\n${cancelScript(started.taskId)}\n`)
+  const calls = await readFile(log, 'utf8')
+  assert.doesNotMatch(calls, /TRUNCATED/)
+  assert.equal(calls.split('\n')[0], `-s TERM -- -${task.pid}`)
+  assert.match(res.stdout, /^(STOPPED|KILLED)$/m)
+})
+
+test('pid 文件内容不正常时一个信号都不发', async () => {
+  const { home, runner } = await sandbox()
+  const dir = join(home, '.cache/dsh-vps/tasks/t1')
+  await mkdir(dir, { recursive: true })
+  for (const bad of ['', '0', '1', '-1', '12a', '007']) {
+    await writeFile(join(dir, 'pid'), bad)
+    const res = await runner('hk', `SUDO=""\nkill() { echo "SIGNALLED $*"; }\n${cancelScript('t1')}\n`)
+    assert.equal(res.stdout.trim(), 'NOPID', `pid=${JSON.stringify(bad)}`)
+  }
 })
 
 test('任务被锁时返回持有者，不是一句笼统失败', async () => {
